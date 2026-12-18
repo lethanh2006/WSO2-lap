@@ -24,7 +24,8 @@ wso2-lap/
 ├── .gitignore                                bỏ qua .env
 ├── tach-wso2.md                              tài liệu này
 ├── dang-ky.md                                đăng ký / đăng nhập: từng màn hình, có ảnh, có dữ liệu DB
-├── anh/dang-ky/                              ảnh chụp cho dang-ky.md
+├── tao-va-goi-api.md                         tạo API → key → gọi → bị chặn → thu hồi: từng màn hình
+├── anh/dang-ky/, anh/api/                    ảnh chụp cho 2 file trên
 ├── todo/
 │   ├── Dockerfile                            (có từ trước)
 │   └── server.js                             (có từ trước) backend thật
@@ -220,6 +221,8 @@ trình duyệt ─▶ cp: /devportal ─(chưa đăng nhập)─▶ chuyển san
 - Đã đăng nhập DevPortal rồi mở Publisher thì không phải gõ lại mật khẩu (SSO). Nhưng user `subscriber` chỉ được cấp quyền `openid` cho Publisher, nên bị 403.
 - Cả bước này chỉ có `cp` và `db`. `gw`, `tm` không tham gia.
 
+> **Luồng 3 → 8 làm thật từng màn hình, có ảnh chụp và dữ liệu DB, log:** [tao-va-goi-api.md](tao-va-goi-api.md).
+
 ### Luồng 3: Tạo API → Deploy → Publish (Publisher)
 
 ```
@@ -245,6 +248,9 @@ trình duyệt ─▶ cp: /devportal ─(chưa đăng nhập)─▶ chuyển san
 ② Subscribe TodoAPI, gói Unlimited  cp ─▶ apim_db: AM_SUBSCRIPTION
 ③ Generate Keys                     Key Manager (trong cp) tạo consumer key + secret
                                     ─▶ apim_db: IDN_OAUTH_CONSUMER_APPS
+
+   Secret chỉ hiện MỘT lần lúc tạo. Một app có thể có nhiều secret, mỗi cái có hạn riêng.
+   Lưu ý: mặc định secret lưu NGUYÊN VĂN trong apim_db.IDN_OAUTH_CONSUMER_SECRETS (đã kiểm tra).
 
    Sau mỗi bước, cp ── event hub ──▶ gw: "app mới / subscription mới / key mới"
    gw giữ danh sách này trong bộ nhớ, để lúc gọi API khỏi phải hỏi DB
@@ -303,7 +309,9 @@ gw ◀── "chặn app X với API Y đến hh:mm" ── :5672 (của tm) ─
 gw: request tiếp theo của app X ─▶ 429 Too Many Requests (không tới todo)
 ```
 
-- Gói `Unlimited` thì không bao giờ bị chặn. Muốn thấy luồng này: vào Admin (`https://localhost:9443/admin`) tạo gói nhỏ, subscribe bằng gói đó rồi gọi liên tục.
+- Có 2 lớp giới hạn: **gói của app** (đặt lúc tạo app, mặc định `10PerMin`) và **gói của subscription** (mặc định `Unlimited`). Lớp nào chạm trần trước thì bị chặn.
+- Đã thử thật với TodoApp (`10PerMin`): 11 lần đầu được 200, từ lần 12 bị `429` `900803 Message throttled out`, sang phút mới gọi lại được.
+  Lọt 11 lần chứ không phải 10, vì quyết định chặn từ `tm` tới `gw` chậm một nhịp.
 
 ### Luồng 8: Thu hồi token
 
@@ -313,6 +321,9 @@ cp ─▶ apim_db: AM_REVOKED_JWT
 cp ── event hub :5672: "token này bị thu hồi" ──▶ gw ghi nhớ
 gw: request mang token đó ─▶ 401, dù token chưa hết hạn
 ```
+
+- Đã thử thật: thu hồi lúc `03:42:10.04`, 1 giây sau vẫn gọi được, từ khoảng **1,5 giây** sau thì bị `401` `Invalid JWT token`.
+  Đó là thời gian tin báo đi từ `cp` qua event hub sang `gw`.
 
 ---
 
