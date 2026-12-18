@@ -1,0 +1,51 @@
+# ===== TRAFFIC MANAGER (container tm, image wso2am-tm) =====
+# Nhận số liệu "vừa có 1 lượt gọi" từ gw (cổng 9611/9711), đếm theo gói (Unlimited, Gold...),
+# vượt giới hạn thì phát quyết định "chặn" cho gw (cổng 5672 của tm).
+# Danh sách gói giới hạn lấy từ control plane qua event hub (tcp://cp:5672).
+
+[server]
+hostname = "localhost"
+server_role = "default"         # trong image tm, "default" chính là vai trò traffic manager
+
+[user_store]
+type = "database_unique_id"
+
+[super_admin]
+username = "admin"
+password = "admin"
+create_admin_account = true
+
+[database.shared_db]
+type = "postgre"
+hostname = "db"
+port = "5432"
+name = "shared_db"
+username = "wso2carbon"
+password = "wso2carbon"
+
+[keystore.tls]
+file_name =  "wso2carbon.jks"
+type =  "JKS"
+password =  "wso2carbon"
+alias =  "wso2carbon"
+key_password =  "wso2carbon"
+
+[truststore]
+file_name = "client-truststore.jks"
+type = "JKS"
+password = "wso2carbon"
+
+# Nghe sự kiện từ control plane (policy mới, policy bị xoá...)
+[apim.event_hub]
+enable = true
+username = "$ref{super_admin.username}"
+password = "$ref{super_admin.password}"
+service_url = "https://cp:9443/services/"
+event_listening_endpoints = ["tcp://cp:5672"]
+
+# Khoá mã hoá dữ liệu nhạy cảm lưu trong DB (secret của app, mật khẩu endpoint...).
+# cp, tm, gw dùng chung DB nên phải CÙNG một khoá, và khoá phải giữ nguyên khi tạo lại container.
+# Không ghi khoá ở đây: lấy từ biến môi trường, compose đọc từ file .env (không commit lên git).
+# Thiếu mục này thì mỗi container tự sinh một khoá ngẫu nhiên mỗi lần tạo mới.
+[encryption]
+key = "$env{WSO2_ENCRYPTION_KEY}"

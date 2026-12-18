@@ -1,0 +1,117 @@
+# ===== CONTROL PLANE (container cp, image wso2am-acp) =====
+# Gồm: Publisher, DevPortal, Admin, Key Manager.
+# Còn làm "event hub": báo cho gw và tm biết khi có API mới, policy mới, token bị thu hồi... (cổng 5672)
+# Không xử lý request gọi API: việc đó là của gw.
+
+[server]
+hostname = "localhost"          # để trình duyệt trên máy bạn mở được https://localhost:9443/publisher
+base_path = "${carbon.protocol}://${carbon.host}:${carbon.management.port}"
+server_role = "default"         # trong image acp, "default" chính là vai trò control plane
+
+[super_admin]
+username = "admin"
+password = "admin"
+create_admin_account = true
+
+[user_store]
+type = "database_unique_id"
+
+# --- Database: Postgres dùng chung (container db), thay cho H2 nằm trong container ---
+[database.apim_db]              # API, application, subscription, gói giới hạn
+type = "postgre"
+hostname = "db"
+port = "5432"
+name = "apim_db"
+username = "wso2carbon"
+password = "wso2carbon"
+
+[database.shared_db]            # user, role, registry
+type = "postgre"
+hostname = "db"
+port = "5432"
+name = "shared_db"
+username = "wso2carbon"
+password = "wso2carbon"
+
+[database.local]                # DB nội bộ riêng của node này, để H2 được
+url = "jdbc:h2:./repository/database/WSO2CARBON_DB;DB_CLOSE_ON_EXIT=FALSE;DB_CLOSE_DELAY=-1"
+
+[keystore.tls]
+file_name =  "wso2carbon.jks"
+type =  "JKS"
+password =  "wso2carbon"
+alias =  "wso2carbon"
+key_password =  "wso2carbon"
+
+[apim]
+gateway_type = "Regular,APK,AWS,Azure,Kong,Envoy,APIPlatform"
+
+# --- Gateway mà Publisher deploy API tới ---
+# Gateway nằm ở container gw. Các địa chỉ *_endpoint là địa chỉ hiện cho người dùng trên DevPortal,
+# nên ghi theo cổng đã mở ra máy bạn (localhost:8243), không phải tên container.
+[[apim.gateway.environment]]
+name = "Default"
+type = "hybrid"
+gateway_type = "Regular"
+provider = "wso2"
+display_in_api_console = true
+description = "Gateway chạy ở container gw"
+show_as_token_endpoint_url = true
+service_url = "https://gw:9443/services/"
+username= "${admin.username}"
+password= "${admin.password}"
+ws_endpoint = "ws://localhost:9099"
+wss_endpoint = "wss://localhost:8099"
+http_endpoint = "http://localhost:8280"
+https_endpoint = "https://localhost:8243"
+
+# --- Event hub: chính control plane này. gw và tm nối vào tcp://cp:5672 ---
+[apim.event_hub]
+enable = true
+username = "$ref{super_admin.username}"
+password = "$ref{super_admin.password}"
+service_url = "https://localhost:9443/services/"
+event_listening_endpoints = ["tcp://localhost:5672"]
+
+# Địa chỉ JWKS (nơi công bố khoá công khai để kiểm tra chữ ký token).
+# cp gửi địa chỉ này cho gw. Mặc định là https://localhost:9443/oauth2/jwks, nhưng "localhost"
+# đứng trong container gw lại là chính gw (404) => gw báo "Invalid JWKS endpoint", mọi request bị 500.
+# Nên ghi bằng tên container cp. Trình duyệt không dùng địa chỉ này.
+[oauth.endpoints]
+oauth2_jwks_url = "https://cp:9443/oauth2/jwks"
+
+[[oauth.extensions.token_types]]
+name = "JWT"
+issuer = "org.wso2.is.key.manager.tokenpersistence.issuer.ExtendedJWTTokenIssuer"
+
+[apim.cors]
+allow_origins = "*"
+allow_methods = ["GET","PUT","POST","DELETE","PATCH","OPTIONS"]
+allow_headers = ["authorization","Access-Control-Allow-Origin","Content-Type","SOAPAction","apikey","Internal-Key"]
+allow_credentials = false
+
+[[event_handler]]
+name="userPostSelfRegistration"
+subscriptions=["POST_ADD_USER"]
+
+[service_provider]
+sp_name_regex = "^[\\sa-zA-Z0-9._-]*$"
+
+# Key Manager báo cho control plane khi token bị thu hồi, rồi event hub báo tiếp cho gw
+[[event_listener]]
+id = "token_revocation"
+type = "org.wso2.carbon.identity.core.handler.AbstractIdentityHandler"
+name = "org.wso2.is.notification.ApimOauthEventInterceptor"
+order = 1
+[event_listener.properties]
+notification_endpoint = "https://localhost:${mgt.transport.https.port}/internal/data/v1/notify"
+username = "${admin.username}"
+password = "${admin.password}"
+'header.X-WSO2-KEY-MANAGER' = "default"
+
+# Khoá mã hoá dữ liệu nhạy cảm lưu trong DB (secret của app, mật khẩu endpoint...).
+# cp, tm, gw dùng chung DB nên phải CÙNG một khoá, và khoá phải giữ nguyên khi tạo lại container.
+# Không ghi khoá ở đây: lấy từ biến môi trường, compose đọc từ file .env (không commit lên git).
+# Thiếu mục này thì mỗi container tự sinh một khoá ngẫu nhiên mỗi lần tạo mới.
+[encryption]
+key = "$env{WSO2_ENCRYPTION_KEY}"

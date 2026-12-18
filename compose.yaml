@@ -1,11 +1,109 @@
+# Mô hình ③: tách WSO2 thành 3 phần, dùng chung 1 database
+#
+#   máy bạn                      mạng Docker
+#
+#   https://localhost:9443 ───▶ cp  Control Plane ─── event hub :5672 ───┐
+#   (Publisher, DevPortal,           Publisher, DevPortal, Admin,         │ API mới, gói giới hạn,
+#    Admin, lấy token)               Key Manager                          │ token bị thu hồi...
+#                                     │                                   ▼
+#                                     │ (báo API mới)           tm  Traffic Manager
+#                                     ▼                          đếm lượt gọi theo gói
+#   https://localhost:8243 ───▶ gw  Gateway ── số liệu lượt gọi :9611 ──▶ tm
+#   (gọi API)                         │      ◀── quyết định chặn :5672 ── tm
+#                                     ▼
+#                                   todo:3000
+#
+#   cp, tm, gw đều đọc chung db (Postgres: apim_db, shared_db)
+#
+# Cấu hình từng phần nằm ở wso2/<cp|tm|gw>/repository/conf/deployment.toml.
+# Lúc khởi động, image WSO2 chép thư mục wso2-config-volume đè lên thư mục cài đặt,
+# nên chỉ cần mount đúng cây thư mục repository/conf/...
+
+x-wso2-build: &wso2-build
+  context: ./wso2        # wso2/Dockerfile: image gốc + driver JDBC Postgres
+
+x-wso2-env: &wso2-env
+  # Khoá mã hoá dùng chung cho cả 3 node, đọc từ file .env (không commit).
+  # Chưa có thì tạo: echo "WSO2_ENCRYPTION_KEY=$(openssl rand -hex 32)" > .env
+  WSO2_ENCRYPTION_KEY: ${WSO2_ENCRYPTION_KEY:?thiếu WSO2_ENCRYPTION_KEY trong file .env}
+
 services:
   todo:
     build: ./todo
     ports:
-      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:3000:3000"   # cửa sau để so sánh lúc học; làm thật thì xoá 2 dòng này
 
-  apim:
-    image: wso2/wso2am:4.7.0
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: wso2carbon
+      POSTGRES_PASSWORD: wso2carbon
+    volumes:
+      - pgdata:/var/lib/postgresql/data                       # dữ liệu còn lại sau khi xoá container
+      - ./db/init.sh:/docker-entrypoint-initdb.d/init.sh:ro   # chỉ chạy lần đầu, khi pgdata còn trống
+      - ./db:/dbscripts:ro
+    healthcheck:
+      # -h 127.0.0.1: lúc init.sh đang chạy, Postgres chưa mở TCP, nên chỉ "healthy" khi đã tạo xong bảng
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "wso2carbon"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  cp:
+    build:
+      <<: *wso2-build
+      args:
+        BASE_IMAGE: wso2/wso2am-acp:4.7.0
+    environment: *wso2-env
+    volumes:
+      - ./wso2/cp:/home/wso2carbon/wso2-config-volume:ro
     ports:
       - "127.0.0.1:9443:9443"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-skf", "-o", "/dev/null", "https://localhost:9443/services/Version"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 120s
+
+  tm:
+    build:
+      <<: *wso2-build
+      args:
+        BASE_IMAGE: wso2/wso2am-tm:4.7.0
+    environment: *wso2-env
+    volumes:
+      - ./wso2/tm:/home/wso2carbon/wso2-config-volume:ro
+    depends_on:
+      cp:
+        condition: service_healthy   # tm lấy danh sách gói giới hạn từ cp
+
+  gw:
+    build:
+      <<: *wso2-build
+      args:
+        BASE_IMAGE: wso2/wso2am-universal-gw:4.7.0
+    environment: *wso2-env
+    volumes:
+      - ./wso2/gw:/home/wso2carbon/wso2-config-volume:ro
+    ports:
       - "127.0.0.1:8243:8243"
+    depends_on:
+      cp:
+        condition: service_healthy   # gw kéo API đã deploy từ cp lúc khởi động
+      tm:
+        condition: service_started
+      todo:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "curl", "-skf", "-o", "/dev/null", "https://localhost:9443/api/am/gateway/v2/server-startup-healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 120s
+
+volumes:
+  pgdata:
